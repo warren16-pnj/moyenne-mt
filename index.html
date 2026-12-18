@@ -125,7 +125,7 @@ h2{font-size:19px;margin:0;line-height:1.25}
 .add{border:1px dashed var(--mut);margin-top:8px}
 </style>
 <div class="card"><label class="mini" for="tName" style="font-size:14px">Nom du tableau</label><input id="tName" style="width:100%;font-size:18px;margin-top:4px"></div>
-<p class="hint">Coche les épreuves de chaque matière et donne leur poids. Exemple : Écrit 2 et TP 1 → le TP compte pour 1/3 et l'écrit pour 2/3. Le poids d'une matière fixe sa part dans la moyenne de la thématique.</p>
+<p class="hint">Coche les épreuves de chaque matière et donne leur poids. « P1 + P2 » ajoute une note par période. Exemple : Écrit 2 et TP 1 → le TP compte pour 1/3 et l'écrit pour 2/3. Le poids d'une matière fixe sa part dans la moyenne de la thématique.</p>
 <div id="cfg"></div>
 <div class="tl"><button class="add" id="addUe">+ Ajouter une thématique</button><button class="prim" id="done" style="margin-top:8px">Terminé → saisir mes notes</button></div>
 </section>
@@ -136,10 +136,10 @@ h2{font-size:19px;margin:0;line-height:1.25}
 const COMP=[{k:'ecrit',l:'Écrit'},{k:'oral',l:'Oral'},{k:'tp',l:'TP'},{k:'liv',l:'Livrable écrit'},{k:'cc',l:'Contrôle continu'}];
 const KEY='coefs-v3';
 let n=0;const uid=()=>'i'+Date.now().toString(36)+(n++);
-const M=(name,p,c)=>({id:uid(),name,p,c,n:{}});
+const M=(name,p,c,per2=false)=>({id:uid(),name,p,c,n:{},per2});
 const U=(name,mats)=>({id:uid(),name,target:'10',mats});
 const sampleUes=()=>[
-U('Langues et Sciences Humaines 1',[M('Anglais',3,{ecrit:1}),M('RSE',1,{liv:1}),M('Organisation des entreprises',1,{ecrit:1}),M('Comptabilité',3,{ecrit:1}),M('Conduite de projet',1,{ecrit:1}),M('FAPSA',2,{cc:1})]),
+U('Langues et Sciences Humaines 1',[M('Anglais',3,{ecrit:1},true),M('RSE',1,{liv:1}),M('Organisation des entreprises',1,{ecrit:1}),M('Comptabilité',3,{ecrit:1}),M('Conduite de projet',1,{ecrit:1}),M('FAPSA',2,{cc:1},true)]),
 U('Mathématiques et informatique 1',[M('Analyse appliquée',2,{ecrit:1}),M('Analyse numérique 1',3,{ecrit:1,tp:1})]),
 U('Électronique 1',[M('Électrotechnique',3,{ecrit:2,tp:1}),M('Électronique',3,{ecrit:2,tp:1})]),
 U('Automatique 1',[M('Automatique continue et échantillonnée',3,{ecrit:2,tp:1}),M('Traitement du signal',2,{cc:1})]),
@@ -164,8 +164,10 @@ function model(u){
   const sp=mats.reduce((a,m)=>a+ +m.p,0),slots=[],out=[];
   for(const m of mats){
     const ks=COMP.filter(c=>on(m,c.k)),sw=ks.reduce((a,c)=>a+ +m.c[c.k],0),ms=[];
-    for(const c of ks){const s={m,k:c.k,l:c.l,w:+m.c[c.k],inMat:m.c[c.k]/sw,inUe:m.p/sp*m.c[c.k]/sw,v:grade(m.n?.[c.k])};ms.push(s);slots.push(s)}
-    out.push({m,slots:ms});
+    const per=m.per2?['','_2']:[''];
+    for(const c of ks)per.forEach((sf,i)=>{const q=m.c[c.k]/sw/per.length;
+      const s={m,k:c.k+sf,l:m.per2?(ks.length>1?c.l+' ':'')+'P'+(i+1):c.l,w:+m.c[c.k],inMat:q,inUe:m.p/sp*q,v:grade(m.n?.[c.k+sf])};ms.push(s);slots.push(s)});
+    out.push({m,slots:ms,multi:ks.length>1});
   }
   return {mats:out,slots};
 }
@@ -233,7 +235,7 @@ function renderNotes(){
     return `<div class="card" data-u="${u.id}"><div class="ueh"><h2>${esc(u.name)}</h2><span class="tag">moyenne</span><span class="big" data-o="avg">${f(avg(Mo.slots,'inUe'))}</span></div>
     <div class="goal"><label for="t-${u.id}">Moyenne visée<input id="t-${u.id}" data-goal inputmode="decimal" value="${esc(u.target)}"></label><span data-o="need">${verdict(Mo.slots,grade(u.target))}</span></div>`+
     Mo.mats.map(m=>`<div class="mat"><div class="math"><strong>${esc(m.m.name)}</strong><span class="tag">poids ${f(+m.m.p)}</span><span class="tag" data-o="m-${m.m.id}">moy. ${f(avg(m.slots,'inMat'))}</span></div><div class="ev">`+
-      m.slots.map(s=>{const id=`g-${s.m.id}-${s.k}`;return `<label for="${id}">${esc(s.l)}${m.slots.length>1?` · <em>poids ${f(s.w)}</em>`:''}<input id="${id}" inputmode="decimal" placeholder="/20" data-m="${s.m.id}" data-k="${s.k}" value="${esc(s.m.n?.[s.k]??'')}"></label>`}).join('')+`</div></div>`).join('')+`</div>`;
+      m.slots.map(s=>{const id=`g-${s.m.id}-${s.k}`;return `<label for="${id}">${esc(s.l)}${m.multi?` · <em>poids ${f(s.w)}</em>`:''}<input id="${id}" inputmode="decimal" placeholder="/20" data-m="${s.m.id}" data-k="${s.k}" value="${esc(s.m.n?.[s.k]??'')}"></label>`}).join('')+`</div></div>`).join('')+`</div>`;
   }).join('')||'<p class="hint">Aucune thématique : ajoute-en dans Configuration.</p>';
   renderRecap();
 }
@@ -253,7 +255,7 @@ function renderConfig(){
   $('cfg').innerHTML=t.ues.map(u=>`<div class="card" data-u="${u.id}">
     <div class="row"><input class="nm" aria-label="Nom de la thématique" data-f="name" value="${esc(u.name)}"><button class="del" data-act="delUe">Supprimer</button></div>
     ${u.mats.map(m=>`<div class="mat" data-m="${m.id}"><div class="row"><input class="nm" aria-label="Nom de la matière" data-f="name" value="${esc(m.name)}"><label class="mini">Poids <input class="num" inputmode="decimal" aria-label="Poids de la matière" data-f="p" value="${esc(m.p)}"></label><button class="del" data-act="delMat">Retirer</button></div>
-      <div class="chips">${COMP.map(c=>{const on=+m.c[c.k]>0;return `<span class="chip" aria-pressed="${on}"><button data-act="tog" data-k="${c.k}">${on?'✓ ':''}${c.l}</button>${on?`<input aria-label="Poids ${c.l}" title="Poids" inputmode="decimal" data-w="${c.k}" value="${esc(m.c[c.k])}">`:''}</span>`}).join('')}</div></div>`).join('')}
+      <div class="chips">${COMP.map(c=>{const on=+m.c[c.k]>0;return `<span class="chip" aria-pressed="${on}"><button data-act="tog" data-k="${c.k}">${on?'✓ ':''}${c.l}</button>${on?`<input aria-label="Poids ${c.l}" title="Poids" inputmode="decimal" data-w="${c.k}" value="${esc(m.c[c.k])}">`:''}</span>`}).join('')}<span class="chip" aria-pressed="${!!m.per2}"><button data-act="per">${m.per2?'✓ ':''}P1 + P2</button></span></div></div>`).join('')}
     <button class="add" data-act="addMat">+ Matière</button></div>`).join('');
 }
 $('tName').addEventListener('input',e=>{T().name=e.target.value;$('title').textContent=e.target.value||'Sans nom';save()});
@@ -267,6 +269,7 @@ $('cfg').addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
   else if(a==='delMat')u.mats=u.mats.filter(x=>x!==m);
   else if(a==='addMat')u.mats.push(M('Nouvelle matière',1,{ecrit:1}));
   else if(a==='tog')m.c[b.dataset.k]=+m.c[b.dataset.k]>0?0:1;
+  else if(a==='per')m.per2=!m.per2;
   save();renderConfig();});
 $('addUe').addEventListener('click',()=>{T().ues.push(U('Nouvelle thématique',[M('Nouvelle matière',1,{ecrit:1})]));save();renderConfig()});
 
@@ -274,6 +277,7 @@ function start(d){
   let s=d&&d.D;
   if(!s){try{s=JSON.parse(localStorage.getItem(KEY))}catch(e){}}
   D=s&&Array.isArray(s.tables)?s:{tables:[]};
+  for(const t of D.tables)for(const u of t.ues)for(const m of u.mats)if(m.per2===undefined)m.per2=/^(anglais|fapsa)$/i.test(m.name.trim());
   if(d&&d.cur&&D.tables.some(t=>t.id===d.cur)){cur=d.cur;tab=d.tab||'notes';show(d.view==='table'?'table':'home')}else show('home');
 }
 window.claude?.hot?.snapshot?.(()=>({D,view,cur,tab}));
