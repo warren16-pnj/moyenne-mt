@@ -66,6 +66,7 @@ h2{font-size:19px;margin:0;line-height:1.25}
 <button class="prim new" id="newT">+ Créer un nouveau tableau</button>
 <h2 id="listH" style="margin-bottom:10px">Mes tableaux</h2>
 <div id="list"></div>
+<div class="card" id="sync" style="margin-top:22px" hidden></div>
 </section>
 
 <section id="v-name" hidden>
@@ -192,7 +193,7 @@ function show(v){
   $('tabs').hidden=v!=='table';
   $('title').textContent=v==='home'?'Mes tableaux de coefficients':v==='name'?'Nouveau tableau':t.name||'Sans nom';
   document.querySelectorAll('#tabs [data-tab]').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===tab));
-  if(v==='home')renderHome();
+  if(v==='home'){renderHome();renderSync()}
   if(v==='table'){tab==='notes'?renderNotes():renderConfig()}
   scrollTo(0,0);
 }
@@ -273,11 +274,52 @@ $('cfg').addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
   save();renderConfig();});
 $('addUe').addEventListener('click',()=>{T().ues.push(U('Nouvelle thématique',[M('Nouvelle matière',1,{ecrit:1})]));save();renderConfig()});
 
+/* Anciens tableaux : Anglais et FAPSA passent en P1 + P2 */
+function migrate(d){for(const t of d.tables)for(const u of t.ues)for(const m of u.mats)if(m.per2===undefined)m.per2=/^(anglais|fapsa)$/i.test(m.name.trim())}
+
+/* Sauvegarde par code à copier-coller : les données compressées tiennent dans le code */
+const b64u=u=>{let t='';for(let i=0;i<u.length;i+=8192)t+=String.fromCharCode(...u.subarray(i,i+8192));return btoa(t).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
+const unb64u=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+const pipe=async(u,T)=>new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(T)).arrayBuffer());
+async function makeCode(){
+  const raw=new TextEncoder().encode(JSON.stringify({tables:D.tables}));
+  if(window.CompressionStream)try{return 'MOY1.'+b64u(await pipe(raw,new CompressionStream('deflate-raw')))}catch(e){}
+  return 'MOY0.'+b64u(raw);
+}
+async function readCode(c){
+  c=c.replace(/\s+/g,'');const [h,body]=c.split('.');
+  if(!body||!/^MOY[01]$/.test(h))throw 0;
+  let u=unb64u(body);if(h==='MOY1')u=await pipe(u,new DecompressionStream('deflate-raw'));
+  const d=JSON.parse(new TextDecoder().decode(u));if(!Array.isArray(d.tables))throw 0;return d;
+}
+function renderSync(){
+  $('sync').hidden=false;
+  $('sync').innerHTML=`<h2>Sauvegarde entre appareils</h2>
+  <p class="hint" style="margin:6px 0 12px">Copie ton code de sauvegarde, envoie-le-toi, puis colle-le dans l'app sur ton autre appareil.</p>
+  <button class="prim" data-sa="copy">Copier mon code de sauvegarde</button>
+  <p class="hint" style="margin:18px 0 6px">Récupérer une sauvegarde :</p>
+  <textarea id="impCode" rows="3" aria-label="Code de sauvegarde" placeholder="Colle ici le code (MOY1.…)" spellcheck="false" autocomplete="off" style="width:100%;font:13px/1.4 ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:inherit"></textarea>
+  <div class="tl"><button class="sec" data-sa="imp" style="margin-top:6px">Récupérer</button></div>
+  <p class="tag" id="syncMsg" role="status"></p>`;
+}
+$('sync').addEventListener('click',async e=>{const b=e.target.closest('[data-sa]');if(!b)return;const msg=$('syncMsg');
+  if(b.dataset.sa==='copy'){
+    if(!D.tables.length){msg.textContent='Aucun tableau à sauvegarder.';return}
+    const c=await makeCode();
+    try{await navigator.clipboard.writeText(c);msg.textContent='Code copié ✓ Colle-le dans tes notes ou envoie-le-toi.'}
+    catch(err){$('impCode').value=c;$('impCode').select();msg.textContent='Copie automatique impossible : le code est sélectionné ci-dessus, copie-le.'}
+  }else{
+    let d;try{d=await readCode($('impCode').value)}catch(err){msg.textContent='Code invalide : vérifie qu\'il est complet.';return}
+    migrate(d);const ids=new Set(d.tables.map(t=>t.id));
+    D.tables=[...d.tables,...D.tables.filter(t=>!ids.has(t.id))];save();renderHome();
+    $('impCode').value='';msg.textContent=d.tables.length+' tableau'+(d.tables.length>1?'x':'')+' récupéré'+(d.tables.length>1?'s':'')+' ✓';
+  }
+});
+
 function start(d){
   let s=d&&d.D;
   if(!s){try{s=JSON.parse(localStorage.getItem(KEY))}catch(e){}}
-  D=s&&Array.isArray(s.tables)?s:{tables:[]};
-  for(const t of D.tables)for(const u of t.ues)for(const m of u.mats)if(m.per2===undefined)m.per2=/^(anglais|fapsa)$/i.test(m.name.trim());
+  D=s&&Array.isArray(s.tables)?s:{tables:[]};migrate(D);
   if(d&&d.cur&&D.tables.some(t=>t.id===d.cur)){cur=d.cur;tab=d.tab||'notes';show(d.view==='table'?'table':'home')}else show('home');
 }
 window.claude?.hot?.snapshot?.(()=>({D,view,cur,tab}));
