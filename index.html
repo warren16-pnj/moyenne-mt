@@ -99,6 +99,15 @@ h2{font-size:19px;margin:0;line-height:1.25}
 </style>
 <p class="hint">Entre tes notes sur 20 et la moyenne que tu vises dans chaque thématique. Les cases vides sont les épreuves à venir : l'app te dit quelle note y viser.</p>
 <div id="notes"></div>
+<style>
+.recap table{width:100%;border-collapse:collapse;font-size:15px}
+.recap th{text-align:start;font-size:13px;color:var(--mut);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--line)}
+.recap td{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.recap td.m{font-weight:700;color:var(--acc);white-space:nowrap}
+.recap tr.v td:first-child{border-inline-start:4px solid var(--ok)}
+.recap tr.x td:first-child{border-inline-start:4px solid var(--pink)}
+</style>
+<div class="card recap" id="recapBox"><h2 style="margin-bottom:8px">Récapitulatif</h2><table><thead><tr><th>Thématique</th><th>Moyenne</th><th>Pour valider</th></tr></thead><tbody id="recap"></tbody></table></div>
 </section>
 
 <section id="v-config" hidden>
@@ -137,8 +146,7 @@ U('Automatique 1',[M('Automatique continue et échantillonnée',3,{ecrit:2,tp:1}
 U('Conception et fabrication 1',[M('Procédés de fabrication mécanique 1',1,{ecrit:2,tp:1}),M('Conception de mécanismes 1',1,{ecrit:2,tp:1})]),
 U('Mécanique 1',[M('Résistance des matériaux',3,{ecrit:2,tp:1}),M('Mécanique des systèmes',2,{ecrit:1}),M('Énergétique des systèmes mécatroniques',2,{ecrit:1})]),
 U('Mécatronique 1',[M('Modélisation des systèmes mécatroniques',3,{ecrit:2,tp:1}),M('Conception des systèmes mécatroniques',2,{liv:1})]),
-U('SAE',[M('Plateforme mobile autonome',1,{oral:1})]),
-U('Implication',[M('Implication',1,{cc:1})])];
+U('SAE',[M('Plateforme mobile autonome',1,{oral:1})])];
 
 let D={tables:[]},view='home',cur=null,tab='notes';
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){}};
@@ -204,6 +212,19 @@ $('back').addEventListener('click',()=>show('home'));
 $('tabs').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(b){tab=b.dataset.tab;show('table')}});
 $('done').addEventListener('click',()=>{tab='notes';show('table')});
 
+/* Récapitulatif : validé si la cible est atteinte même avec 0 partout ailleurs */
+function renderRecap(){
+  const rows=T().ues.map(u=>{const Mo=model(u);if(!Mo.slots.length)return '';
+    const g=grade(u.target),a=avg(Mo.slots,'inUe'),x=needed(Mo.slots,g),k=Mo.slots.filter(s=>!isFinite(s.v)).length;
+    let cls,txt;
+    if(!isFinite(g)){cls='';txt='<span class="tag">Pas de moyenne visée</span>'}
+    else if(!isFinite(x)){a>=g?(cls='v',txt='<span class="ok">Validé ✓</span>'):(cls='x',txt=`<span class="bad">Non validé (cible ${f(g)})</span>`)}
+    else if(x<=0){cls='v';txt='<span class="ok">Validé ✓</span>'}
+    else if(x>20){cls='x';txt=`<span class="bad">Impossible : il faudrait ${f(x)}/20</span>`}
+    else{cls='x';txt=`Il manque <span class="need">${f(x)}/20</span> sur ${k>1?k+' épreuves':'1 épreuve'} (cible ${f(g)})`}
+    return `<tr class="${cls}"><td>${esc(u.name)}</td><td class="m">${f(a)}</td><td>${txt}</td></tr>`}).join('');
+  $('recap').innerHTML=rows;$('recapBox').hidden=!rows;
+}
 /* Notes & objectifs */
 function renderNotes(){
   const t=T();
@@ -214,6 +235,7 @@ function renderNotes(){
     Mo.mats.map(m=>`<div class="mat"><div class="math"><strong>${esc(m.m.name)}</strong><span class="tag">poids ${f(+m.m.p)}</span><span class="tag" data-o="m-${m.m.id}">moy. ${f(avg(m.slots,'inMat'))}</span></div><div class="ev">`+
       m.slots.map(s=>{const id=`g-${s.m.id}-${s.k}`;return `<label for="${id}">${esc(s.l)}${m.slots.length>1?` · <em>poids ${f(s.w)}</em>`:''}<input id="${id}" inputmode="decimal" placeholder="/20" data-m="${s.m.id}" data-k="${s.k}" value="${esc(s.m.n?.[s.k]??'')}"></label>`}).join('')+`</div></div>`).join('')+`</div>`;
   }).join('')||'<p class="hint">Aucune thématique : ajoute-en dans Configuration.</p>';
+  renderRecap();
 }
 $('notes').addEventListener('input',e=>{const el=e.target,card=el.closest('[data-u]');if(!card)return;const u=T().ues.find(x=>x.id===card.dataset.u);
   if(el.hasAttribute('data-goal'))u.target=el.value;
@@ -222,6 +244,7 @@ $('notes').addEventListener('input',e=>{const el=e.target,card=el.closest('[data
   card.querySelector('[data-o=avg]').textContent=f(avg(Mo.slots,'inUe'));
   card.querySelector('[data-o=need]').innerHTML=verdict(Mo.slots,grade(u.target));
   for(const m of Mo.mats){const o=card.querySelector(`[data-o="m-${m.m.id}"]`);if(o)o.textContent='moy. '+f(avg(m.slots,'inMat'))}
+  renderRecap();
 });
 
 /* Configuration */
