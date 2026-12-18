@@ -296,12 +296,28 @@ async function readCode(c){
 /* Synchro en ligne, même principe que Lili : le code MT-XXXX-XXXX-XXXX est la clé (Supabase, fonctions moy_get / moy_put) */
 const SYNC={url:'https://astgvlsxozgluxfmetzl.supabase.co',key:'sb_publishable_S8eHH3-jbkTKYlmJLGNyZw_uSZVwpg6'};
 const SKEY='coefs-sync',ALPH='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-let code='',syncTO=0,syncBusy=false,syncAgain=false,syncMsg='';
-try{code=localStorage.getItem(SKEY)||''}catch(e){}
+let code='',auth=null,syncTO=0,syncBusy=false,syncAgain=false,syncMsg='';
+const AKEY='coefs-auth';
+try{code=localStorage.getItem(SKEY)||'';auth=JSON.parse(localStorage.getItem(AKEY))}catch(e){}
 const setCode=c=>{code=c;try{c?localStorage.setItem(SKEY,c):localStorage.removeItem(SKEY)}catch(e){}};
+const setAuth=a=>{auth=a;try{a?localStorage.setItem(AKEY,JSON.stringify(a)):localStorage.removeItem(AKEY)}catch(e){}};
+/* Connexion Google (Supabase Auth) : au retour, les jetons arrivent dans l'adresse après # */
+const jwtEmail=t=>{try{return JSON.parse(atob(t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).email||''}catch(e){return ''}};
+{const h=new URLSearchParams(location.hash.slice(1));
+  if(h.get('access_token')){const at=h.get('access_token');setAuth({at,rt:h.get('refresh_token'),exp:Date.now()/1000+ +(h.get('expires_in')||3600),email:jwtEmail(at)});setCode('');syncMsg='Connexion…'}
+  else if(h.get('error_description'))syncMsg='Connexion Google refusée : '+h.get('error_description');
+  if(h.get('access_token')||h.get('error'))history.replaceState(null,'',location.pathname+location.search)}
+function googleLogin(){location.href=SYNC.url.replace(/\/+$/,'')+'/auth/v1/authorize?provider=google&redirect_to='+encodeURIComponent(location.origin+location.pathname)}
+async function token(){
+  if(auth.exp-60>Date.now()/1000)return auth.at;
+  const r=await fetch(SYNC.url.replace(/\/+$/,'')+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:SYNC.key,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:auth.rt})});
+  if(r.status===400||r.status===401){setAuth(null);syncMsg='Session expirée : reconnecte-toi.';if(view==='home')renderSync();throw new Error('session')}
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  const j=await r.json();setAuth({at:j.access_token,rt:j.refresh_token,exp:j.expires_at||Date.now()/1000+j.expires_in,email:auth.email||jwtEmail(j.access_token)});return auth.at;
+}
 function newCode(){const r=crypto.getRandomValues(new Uint8Array(12));let c='MT-';r.forEach((b,k)=>{c+=ALPH[b%ALPH.length];if(k%4===3&&k<11)c+='-'});return c}
 const normCode=v=>'MT-'+v.toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/^MT/,'').replace(/(.{4})(?=.)/g,'$1-');
-async function rpc(fn,body){const h={'apikey':SYNC.key,'Content-Type':'application/json'};if(SYNC.key.startsWith('eyJ'))h.Authorization='Bearer '+SYNC.key;
+async function rpc(fn,body,tok){const h={'apikey':SYNC.key,'Content-Type':'application/json'};if(tok)h.Authorization='Bearer '+tok;else if(SYNC.key.startsWith('eyJ'))h.Authorization='Bearer '+SYNC.key;
   const r=await fetch(SYNC.url.replace(/\/+$/,'')+'/rest/v1/rpc/'+fn,{method:'POST',headers:h,body:JSON.stringify(body)});if(!r.ok)throw new Error('HTTP '+r.status);const t=await r.text();return t&&t!=='null'?JSON.parse(t):null}
 /* Fusion : pour chaque tableau, la version modifiée le plus récemment gagne ; un tableau supprimé le reste partout */
 function mergeData(a,b){
@@ -310,21 +326,23 @@ function mergeData(a,b){
   const order=[...(a.tables||[]),...(b.tables||[])].map(t=>t.id).filter((id,i,arr)=>by[id]&&arr.indexOf(id)===i);
   return {tables:order.map(id=>by[id]),deleted:del};
 }
-function queueSync(){if(!code)return;clearTimeout(syncTO);syncTO=setTimeout(syncNow,1500)}
+function queueSync(){if(!code&&!auth)return;clearTimeout(syncTO);syncTO=setTimeout(syncNow,1500)}
 async function syncNow(){
-  if(!code)return;if(syncBusy){syncAgain=true;return}syncBusy=true;
+  if(!code&&!auth)return;if(syncBusy){syncAgain=true;return}syncBusy=true;
   try{
-    const remote=await rpc('moy_get',{p_code:code});
+    const tok=auth?await token():null;
+    const remote=tok?await rpc('moy_get_me',{},tok):await rpc('moy_get',{p_code:code});
     if(remote&&Array.isArray(remote.tables)){
       migrate(remote);const before=JSON.stringify(D.tables),m=mergeData(D,remote);
       D.tables=m.tables;D.deleted=m.deleted;try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){}
       if(JSON.stringify(D.tables)!==before&&!typing())refreshView();
     }
-    await rpc('moy_put',{p_code:code,p_data:{tables:D.tables,deleted:D.deleted||{}}});
+    const data={tables:D.tables,deleted:D.deleted||{}};
+    tok?await rpc('moy_put_me',{p_data:data},tok):await rpc('moy_put',{p_code:code,p_data:data});
     syncMsg='Synchronisé à '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+'.';
-  }catch(e){syncMsg="Pas de connexion pour l'instant : la synchro repartira dès que possible."}
+  }catch(e){if(e.message!=='session')syncMsg="Pas de connexion pour l'instant : la synchro repartira dès que possible."}
   syncBusy=false;if(syncAgain){syncAgain=false;setTimeout(syncNow,300)}
-  const el=$('syncMsg');if(el&&code)el.textContent=syncMsg;
+  const el=$('syncMsg');if(el)el.textContent=syncMsg;
 }
 const typing=()=>document.activeElement?.tagName==='INPUT';
 function refreshView(){
@@ -333,17 +351,25 @@ function refreshView(){
 }
 function renderSync(){
   $('sync').hidden=false;
-  $('sync').innerHTML=(code?`<h2>Synchronisation</h2>
+  $('sync').innerHTML=(auth?`<h2>Synchronisation</h2>
+    <p class="hint" style="margin:6px 0 4px">Connecté avec Google :</p>
+    <div class="code" style="font-size:20px">${esc(auth.email||'compte Google')}</div>
+    <p class="hint" style="margin:0 0 10px">Connecte-toi avec le même compte sur tes autres appareils : tout se met à jour tout seul.</p>
+    <div class="tl"><button class="del" data-sa="logout">Se déconnecter</button></div>
+    <p class="tag" id="syncMsg" role="status">${esc(syncMsg)}</p>`
+  :code?`<h2>Synchronisation</h2>
     <p class="hint" style="margin:6px 0 0">Tape ce code sur ton autre appareil, tout se met ensuite à jour tout seul :</p>
     <div class="code">${esc(code)}</div>
     <div class="tl"><button class="sec" data-sa="copyc">Copier le code</button><button class="del" data-sa="stop">Arrêter la synchro</button></div>
     <p class="tag" id="syncMsg" role="status">${esc(syncMsg)}</p>`
   :`<h2>Synchronisation</h2>
-    <p class="hint" style="margin:6px 0 12px">Retrouve tes tableaux sur tous tes appareils avec un simple code, sans compte.</p>
-    <button class="prim" data-sa="create">Créer un code</button>
-    <p class="hint" style="margin:16px 0 6px">Tu as déjà un code ?</p>
+    <p class="hint" style="margin:6px 0 12px">Retrouve tes tableaux sur tous tes appareils. Choisis ce que tu préfères :</p>
+    <button class="prim" data-sa="google" style="display:inline-flex;align-items:center;gap:10px"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#fff" d="M44.5 20H24v8.5h11.8C34.7 33.9 30.1 37 24 37c-7.2 0-13-5.8-13-13s5.8-13 13-13c3.1 0 5.9 1.1 8.1 2.9l6.4-6.4C34.6 4.1 29.6 2 24 2 11.8 2 2 11.8 2 24s9.8 22 22 22c11 0 21-8 21-22 0-1.3-.2-2.7-.5-4z"/></svg>Se connecter avec Google</button>
+    <p class="hint" style="margin:18px 0 6px"><b>Ou, sans compte, avec un code de synchro :</b></p>
+    <div class="tl"><button class="sec" data-sa="create">Créer un code</button></div>
+    <p class="hint" style="margin:12px 0 6px">Tu as déjà un code ?</p>
     <div class="tl"><input id="joinCode" placeholder="MT-XXXX-XXXX-XXXX" autocapitalize="characters" autocomplete="off" spellcheck="false" style="flex:1 1 200px;text-transform:uppercase" aria-label="Code de synchronisation"><button class="sec" data-sa="join">Rejoindre</button></div>
-    <p class="tag" id="syncMsg" role="status"></p>`)+
+    <p class="tag" id="syncMsg" role="status">${esc(syncMsg)}</p>`)+
   `<details style="margin-top:14px"><summary class="tag" style="cursor:pointer;min-height:32px">Autre méthode : code de sauvegarde à copier-coller</summary>
     <button class="sec" data-sa="copy" style="margin-top:8px">Copier mon code de sauvegarde</button>
     <textarea id="impCode" rows="3" aria-label="Code de sauvegarde" placeholder="Colle ici le code (MOY1.…)" spellcheck="false" autocomplete="off" style="width:100%;margin-top:10px;font:13px/1.4 ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:inherit"></textarea>
@@ -351,7 +377,10 @@ function renderSync(){
     <p class="tag" id="impMsg" role="status"></p></details>`;
 }
 $('sync').addEventListener('click',async e=>{const b=e.target.closest('[data-sa]');if(!b)return;const a=b.dataset.sa;
-  if(a==='create'){setCode(newCode());syncMsg='Connexion…';renderSync();syncNow()}
+  if(a==='google'){syncMsg='Ouverture de Google…';$('syncMsg').textContent=syncMsg;googleLogin()}
+  else if(a==='logout'){if(!b.dataset.armed){b.dataset.armed=1;b.textContent='Confirmer ?';setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent='Se déconnecter'}},3000);return}
+    setAuth(null);syncMsg='Déconnecté. Tes tableaux restent sur cet appareil.';renderSync()}
+  else if(a==='create'){setCode(newCode());syncMsg='Connexion…';renderSync();syncNow()}
   else if(a==='join'){const v=normCode($('joinCode').value);if(v.length!==17){$('syncMsg').textContent='Code incomplet : il a la forme MT-XXXX-XXXX-XXXX.';return}
     setCode(v);syncMsg='Connexion…';renderSync();syncNow()}
   else if(a==='copyc'){try{await navigator.clipboard.writeText(code);b.textContent='Copié ✓'}catch(err){b.textContent='Copie impossible'}setTimeout(()=>{if(b.isConnected)b.textContent='Copier le code'},2000)}
