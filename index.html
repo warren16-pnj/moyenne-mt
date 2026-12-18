@@ -66,6 +66,7 @@ h2{font-size:19px;margin:0;line-height:1.25}
 <button class="prim new" id="newT">+ Créer un nouveau tableau</button>
 <h2 id="listH" style="margin-bottom:10px">Mes tableaux</h2>
 <div id="list"></div>
+<style>.code{font-size:clamp(22px,6vw,30px);font-weight:700;letter-spacing:.04em;color:var(--acc);margin:4px 0 12px;overflow-wrap:anywhere}</style>
 <div class="card" id="sync" style="margin-top:22px" hidden></div>
 </section>
 
@@ -150,7 +151,7 @@ U('Mécatronique 1',[M('Modélisation des systèmes mécatroniques',3,{ecrit:2,t
 U('SAE',[M('Plateforme mobile autonome',1,{oral:1})])];
 
 let D={tables:[]},view='home',cur=null,tab='notes';
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){}};
+const save=()=>{const t=T();if(t)t.t=Date.now();try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){}queueSync()};
 const $=i=>document.getElementById(i);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=v=>{const x=parseFloat(String(v).replace(',','.'));return isFinite(x)?x:NaN};
@@ -204,10 +205,10 @@ function renderHome(){
 }
 $('list').addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b)return;const id=b.closest('[data-t]').dataset.t;
   if(b.dataset.act==='open'){cur=id;tab='notes';show('table');return}
-  if(b.dataset.armed){D.tables=D.tables.filter(t=>t.id!==id);save();renderHome();return}
+  if(b.dataset.armed){D.tables=D.tables.filter(t=>t.id!==id);(D.deleted??={})[id]=Date.now();save();renderHome();return}
   b.dataset.armed=1;b.textContent='Confirmer ?';setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent='Supprimer'}},3000);});
 $('newT').addEventListener('click',()=>{$('newName').value='';show('name');$('newName').focus()});
-const create=ues=>{const t={id:uid(),name:$('newName').value.trim()||'Nouveau tableau',ues};D.tables.unshift(t);save();cur=t.id;tab='config';show('table')};
+const create=ues=>{const t={id:uid(),name:$('newName').value.trim()||'Nouveau tableau',ues,t:Date.now()};D.tables.unshift(t);save();cur=t.id;tab='config';show('table')};
 $('mkEmpty').addEventListener('click',()=>create([U('Nouvelle thématique',[M('Nouvelle matière',1,{ecrit:1})])]));
 $('mkSample').addEventListener('click',()=>{if(!$('newName').value.trim())$('newName').value='Semestre 5 MT';create(sampleUes())});
 $('newName').addEventListener('keydown',e=>{if(e.key==='Enter')$('mkEmpty').click()});
@@ -292,29 +293,81 @@ async function readCode(c){
   let u=unb64u(body);if(h==='MOY1')u=await pipe(u,new DecompressionStream('deflate-raw'));
   const d=JSON.parse(new TextDecoder().decode(u));if(!Array.isArray(d.tables))throw 0;return d;
 }
+/* Synchro en ligne, même principe que Lili : le code MT-XXXX-XXXX-XXXX est la clé (Supabase, fonctions moy_get / moy_put) */
+const SYNC={url:'https://astgvlsxozgluxfmetzl.supabase.co',key:'sb_publishable_S8eHH3-jbkTKYlmJLGNyZw_uSZVwpg6'};
+const SKEY='coefs-sync',ALPH='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+let code='',syncTO=0,syncBusy=false,syncAgain=false,syncMsg='';
+try{code=localStorage.getItem(SKEY)||''}catch(e){}
+const setCode=c=>{code=c;try{c?localStorage.setItem(SKEY,c):localStorage.removeItem(SKEY)}catch(e){}};
+function newCode(){const r=crypto.getRandomValues(new Uint8Array(12));let c='MT-';r.forEach((b,k)=>{c+=ALPH[b%ALPH.length];if(k%4===3&&k<11)c+='-'});return c}
+const normCode=v=>'MT-'+v.toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/^MT/,'').replace(/(.{4})(?=.)/g,'$1-');
+async function rpc(fn,body){const h={'apikey':SYNC.key,'Content-Type':'application/json'};if(SYNC.key.startsWith('eyJ'))h.Authorization='Bearer '+SYNC.key;
+  const r=await fetch(SYNC.url.replace(/\/+$/,'')+'/rest/v1/rpc/'+fn,{method:'POST',headers:h,body:JSON.stringify(body)});if(!r.ok)throw new Error('HTTP '+r.status);const t=await r.text();return t&&t!=='null'?JSON.parse(t):null}
+/* Fusion : pour chaque tableau, la version modifiée le plus récemment gagne ; un tableau supprimé le reste partout */
+function mergeData(a,b){
+  const del={...(b.deleted||{}),...(a.deleted||{})},by={};
+  for(const t of [...(b.tables||[]),...(a.tables||[])]){if(del[t.id])continue;const o=by[t.id];if(!o||(t.t||0)>=(o.t||0))by[t.id]=t}
+  const order=[...(a.tables||[]),...(b.tables||[])].map(t=>t.id).filter((id,i,arr)=>by[id]&&arr.indexOf(id)===i);
+  return {tables:order.map(id=>by[id]),deleted:del};
+}
+function queueSync(){if(!code)return;clearTimeout(syncTO);syncTO=setTimeout(syncNow,1500)}
+async function syncNow(){
+  if(!code)return;if(syncBusy){syncAgain=true;return}syncBusy=true;
+  try{
+    const remote=await rpc('moy_get',{p_code:code});
+    if(remote&&Array.isArray(remote.tables)){
+      migrate(remote);const before=JSON.stringify(D.tables),m=mergeData(D,remote);
+      D.tables=m.tables;D.deleted=m.deleted;try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){}
+      if(JSON.stringify(D.tables)!==before&&!typing())refreshView();
+    }
+    await rpc('moy_put',{p_code:code,p_data:{tables:D.tables,deleted:D.deleted||{}}});
+    syncMsg='Synchronisé à '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+'.';
+  }catch(e){syncMsg="Pas de connexion pour l'instant : la synchro repartira dès que possible."}
+  syncBusy=false;if(syncAgain){syncAgain=false;setTimeout(syncNow,300)}
+  const el=$('syncMsg');if(el&&code)el.textContent=syncMsg;
+}
+const typing=()=>document.activeElement?.tagName==='INPUT';
+function refreshView(){
+  if(view==='home'){renderHome();return}
+  if(view==='table'){if(!T()){show('home');return}$('title').textContent=T().name||'Sans nom';tab==='notes'?renderNotes():renderConfig()}
+}
 function renderSync(){
   $('sync').hidden=false;
-  $('sync').innerHTML=`<h2>Sauvegarde entre appareils</h2>
-  <p class="hint" style="margin:6px 0 12px">Copie ton code de sauvegarde, envoie-le-toi, puis colle-le dans l'app sur ton autre appareil.</p>
-  <button class="prim" data-sa="copy">Copier mon code de sauvegarde</button>
-  <p class="hint" style="margin:18px 0 6px">Récupérer une sauvegarde :</p>
-  <textarea id="impCode" rows="3" aria-label="Code de sauvegarde" placeholder="Colle ici le code (MOY1.…)" spellcheck="false" autocomplete="off" style="width:100%;font:13px/1.4 ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:inherit"></textarea>
-  <div class="tl"><button class="sec" data-sa="imp" style="margin-top:6px">Récupérer</button></div>
-  <p class="tag" id="syncMsg" role="status"></p>`;
+  $('sync').innerHTML=(code?`<h2>Synchronisation</h2>
+    <p class="hint" style="margin:6px 0 0">Tape ce code sur ton autre appareil, tout se met ensuite à jour tout seul :</p>
+    <div class="code">${esc(code)}</div>
+    <div class="tl"><button class="sec" data-sa="copyc">Copier le code</button><button class="del" data-sa="stop">Arrêter la synchro</button></div>
+    <p class="tag" id="syncMsg" role="status">${esc(syncMsg)}</p>`
+  :`<h2>Synchronisation</h2>
+    <p class="hint" style="margin:6px 0 12px">Retrouve tes tableaux sur tous tes appareils avec un simple code, sans compte.</p>
+    <button class="prim" data-sa="create">Créer un code</button>
+    <p class="hint" style="margin:16px 0 6px">Tu as déjà un code ?</p>
+    <div class="tl"><input id="joinCode" placeholder="MT-XXXX-XXXX-XXXX" autocapitalize="characters" autocomplete="off" spellcheck="false" style="flex:1 1 200px;text-transform:uppercase" aria-label="Code de synchronisation"><button class="sec" data-sa="join">Rejoindre</button></div>
+    <p class="tag" id="syncMsg" role="status"></p>`)+
+  `<details style="margin-top:14px"><summary class="tag" style="cursor:pointer;min-height:32px">Autre méthode : code de sauvegarde à copier-coller</summary>
+    <button class="sec" data-sa="copy" style="margin-top:8px">Copier mon code de sauvegarde</button>
+    <textarea id="impCode" rows="3" aria-label="Code de sauvegarde" placeholder="Colle ici le code (MOY1.…)" spellcheck="false" autocomplete="off" style="width:100%;margin-top:10px;font:13px/1.4 ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:inherit"></textarea>
+    <div class="tl"><button class="sec" data-sa="imp" style="margin-top:6px">Récupérer</button></div>
+    <p class="tag" id="impMsg" role="status"></p></details>`;
 }
-$('sync').addEventListener('click',async e=>{const b=e.target.closest('[data-sa]');if(!b)return;const msg=$('syncMsg');
-  if(b.dataset.sa==='copy'){
-    if(!D.tables.length){msg.textContent='Aucun tableau à sauvegarder.';return}
+$('sync').addEventListener('click',async e=>{const b=e.target.closest('[data-sa]');if(!b)return;const a=b.dataset.sa;
+  if(a==='create'){setCode(newCode());syncMsg='Connexion…';renderSync();syncNow()}
+  else if(a==='join'){const v=normCode($('joinCode').value);if(v.length!==17){$('syncMsg').textContent='Code incomplet : il a la forme MT-XXXX-XXXX-XXXX.';return}
+    setCode(v);syncMsg='Connexion…';renderSync();syncNow()}
+  else if(a==='copyc'){try{await navigator.clipboard.writeText(code);b.textContent='Copié ✓'}catch(err){b.textContent='Copie impossible'}setTimeout(()=>{if(b.isConnected)b.textContent='Copier le code'},2000)}
+  else if(a==='stop'){if(!b.dataset.armed){b.dataset.armed=1;b.textContent='Confirmer ?';setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent='Arrêter la synchro'}},3000);return}
+    setCode('');syncMsg='';renderSync()}
+  else if(a==='copy'){const msg=$('impMsg');if(!D.tables.length){msg.textContent='Aucun tableau à sauvegarder.';return}
     const c=await makeCode();
-    try{await navigator.clipboard.writeText(c);msg.textContent='Code copié ✓ Colle-le dans tes notes ou envoie-le-toi.'}
-    catch(err){$('impCode').value=c;$('impCode').select();msg.textContent='Copie automatique impossible : le code est sélectionné ci-dessus, copie-le.'}
-  }else{
-    let d;try{d=await readCode($('impCode').value)}catch(err){msg.textContent='Code invalide : vérifie qu\'il est complet.';return}
-    migrate(d);const ids=new Set(d.tables.map(t=>t.id));
+    try{await navigator.clipboard.writeText(c);msg.textContent='Code copié ✓'}catch(err){$('impCode').value=c;$('impCode').select();msg.textContent='Copie automatique impossible : le code est sélectionné, copie-le.'}}
+  else if(a==='imp'){const msg=$('impMsg');let d;try{d=await readCode($('impCode').value)}catch(err){msg.textContent='Code invalide : vérifie qu\'il est complet.';return}
+    migrate(d);const now=Date.now();d.tables.forEach(t=>t.t=now);const ids=new Set(d.tables.map(t=>t.id));
     D.tables=[...d.tables,...D.tables.filter(t=>!ids.has(t.id))];save();renderHome();
-    $('impCode').value='';msg.textContent=d.tables.length+' tableau'+(d.tables.length>1?'x':'')+' récupéré'+(d.tables.length>1?'s':'')+' ✓';
-  }
+    $('impCode').value='';msg.textContent=d.tables.length+(d.tables.length>1?' tableaux récupérés ✓':' tableau récupéré ✓')}
 });
+$('sync').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='joinCode')$('sync').querySelector('[data-sa=join]').click()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncNow()});
+setInterval(()=>{if(document.visibilityState==='visible'&&!typing())syncNow()},30000);
 
 function start(d){
   let s=d&&d.D;
@@ -324,6 +377,7 @@ function start(d){
 }
 window.claude?.hot?.snapshot?.(()=>({D,view,cur,tab}));
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+syncNow();
 }
 </script>
 <script>if('serviceWorker' in navigator&&location.protocol==='https:'&&!location.hostname.endsWith('claude.ai'))navigator.serviceWorker.register('sw.js').catch(()=>{})</script>
